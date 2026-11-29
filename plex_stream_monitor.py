@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plex to qBittorrent Auto-Downloader Daemon.
+"""Plex Stream Monitor (Next-Episode Queue Advancer) Daemon.
 
 Monitors Plex Media Server playback in real time (via WebSocket and session polling).
 When an episode reaches >=90% completion on ANY device (TV, phone, etc.),

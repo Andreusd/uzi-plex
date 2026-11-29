@@ -1,4 +1,4 @@
-"""Native Linux system tray indicator (StatusNotifierItem + DBusMenu) for Plex Auto-Downloader."""
+"""Native Linux system tray indicator (StatusNotifierItem + DBusMenu) for Plex Stream Monitor."""
 
 import os
 import sys
@@ -133,7 +133,7 @@ if HAS_DBUS:
             items.append((
                 dbus.Int32(item_id),
                 dbus.Dictionary({
-                    "label": dbus.String("🎬 Plex Auto-Downloader", variant_level=1),
+                    "label": dbus.String("🎬 Plex Stream Monitor", variant_level=1),
                     "enabled": dbus.Boolean(False, variant_level=1),
                 }, signature="sv"),
                 empty_children
@@ -295,7 +295,7 @@ if HAS_DBUS:
 
 
     class PlexTrayApp:
-        """Controller for the Plex Auto-Downloader system tray indicator."""
+        """Controller for the Plex Stream Monitor system tray indicator."""
 
         def __init__(self, bridge=None):
             self.bridge = bridge
@@ -326,7 +326,7 @@ if HAS_DBUS:
                 try:
                     watcher = self.bus.get_object(watcher_name, "/StatusNotifierWatcher")
                     watcher.RegisterStatusNotifierItem("/StatusNotifierItem", dbus_interface=watcher_name)
-                    logger.info("Registered Plex Auto-Downloader tray with %s", watcher_name)
+                    logger.info("Registered Plex Stream Monitor tray with %s", watcher_name)
                     return
                 except Exception:
                     pass
@@ -359,7 +359,7 @@ if HAS_DBUS:
                 title = f"Plex: {show} S{season:02d}E{ep:02d}"
             else:
                 icon = "plex-tray"
-                title = "Plex Auto-Downloader: Active"
+                title = "Plex Stream Monitor: Active"
 
             self.sni.update_icon(icon, title)
             self.menu.notify_update()
@@ -466,7 +466,7 @@ def start_tray_in_background(bridge=None) -> Optional["PlexTrayApp"]:
         app = PlexTrayApp(bridge=bridge)
         thread = threading.Thread(target=app.run, name="PlexTrayIndicator", daemon=True)
         thread.start()
-        logger.info("Plex Auto-Downloader tray indicator started in background thread.")
+        logger.info("Plex Stream Monitor tray indicator started in background thread.")
         return app
     except Exception as e:
         logger.warning("Could not initialize Plex system tray indicator: %s", e)
@@ -475,6 +475,6 @@ def start_tray_in_background(bridge=None) -> Optional["PlexTrayApp"]:
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    print("Starting standalone Plex Auto-Downloader tray indicator...")
+    print("Starting standalone Plex Stream Monitor tray indicator...")
     tray = PlexTrayApp()
     tray.run()
