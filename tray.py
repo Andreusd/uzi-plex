@@ -2,9 +2,11 @@
 
 import os
 import sys
+import json
 import logging
 import threading
 import subprocess
+import webbrowser
 from pathlib import Path
 from typing import Optional, Callable
 
@@ -200,7 +202,20 @@ if HAS_DBUS:
             ))
             item_id += 1
 
-            # 3. Actions: View Live Logs
+            # 3. Actions: Open Plex in Browser
+            open_plex_id = item_id
+            self.callbacks[open_plex_id] = self.app.open_plex
+            items.append((
+                dbus.Int32(item_id),
+                dbus.Dictionary({
+                    "label": dbus.String("🌐 Open Plex in Browser", variant_level=1),
+                    "enabled": dbus.Boolean(True, variant_level=1),
+                }, signature="sv"),
+                empty_children
+            ))
+            item_id += 1
+
+            # View Live Logs
             logs_id = item_id
             self.callbacks[logs_id] = open_terminal_logs
             items.append((
@@ -353,6 +368,10 @@ if HAS_DBUS:
             self.refresh_state()
             return True
 
+        def open_plex(self):
+            logger.info("Tray clicked: Opening Plex in browser")
+            open_plex_browser(self.bridge)
+
         def restart_service(self):
             logger.info("Tray clicked: Restarting plex-stream-monitor.service")
             subprocess.Popen(["systemctl", "--user", "restart", "plex-stream-monitor.service"])
@@ -364,6 +383,49 @@ if HAS_DBUS:
         def run(self):
             loop = GLib.MainLoop()
             loop.run()
+
+
+def get_plex_web_url(bridge=None) -> str:
+    """Resolve local Plex Web client URL."""
+    base_url = None
+    if bridge and getattr(bridge, "plex_url", None):
+        base_url = bridge.plex_url
+
+    if not base_url:
+        for path in [CONFIG_PATH, LEGACY_CONFIG_PATH]:
+            if os.path.exists(path):
+                try:
+                    with open(path, "r") as f:
+                        cfg = json.load(f)
+                        if "plex_url" in cfg and cfg["plex_url"]:
+                            base_url = cfg["plex_url"]
+                            break
+                except Exception:
+                    pass
+
+    if not base_url:
+        base_url = "http://127.0.0.1:32400"
+
+    base_url = base_url.rstrip("/")
+    if not base_url.endswith("/web"):
+        return f"{base_url}/web"
+    return base_url
+
+
+def open_plex_browser(bridge=None):
+    """Open Plex Web (local server) in default browser."""
+    url = get_plex_web_url(bridge)
+    logger.info("Opening Plex Web in browser: %s", url)
+    for cmd in [["xdg-open", url], ["gio", "open", url]]:
+        try:
+            subprocess.Popen(cmd)
+            return
+        except Exception:
+            pass
+    try:
+        webbrowser.open(url)
+    except Exception as e:
+        logger.error("Failed to open browser: %s", e)
 
 
 def open_terminal_logs():
@@ -385,6 +447,8 @@ def open_config_file():
     """Open config.json in default editor."""
     if os.path.exists(CONFIG_PATH):
         subprocess.Popen(["xdg-open", CONFIG_PATH])
+    elif os.path.exists(LEGACY_CONFIG_PATH):
+        subprocess.Popen(["xdg-open", LEGACY_CONFIG_PATH])
 
 
 def start_tray_in_background(bridge=None) -> Optional["PlexTrayApp"]:
