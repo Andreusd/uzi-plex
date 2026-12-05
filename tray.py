@@ -1,4 +1,4 @@
-"""Native Linux system tray indicator (StatusNotifierItem + DBusMenu) for Plex Stream Monitor."""
+"""Native Linux system tray indicator (StatusNotifierItem + DBusMenu) for UziPlex."""
 
 import os
 import sys
@@ -14,8 +14,11 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 ICONS_DIR = str(PROJECT_ROOT / "icons")
-CONFIG_PATH = os.path.expanduser("~/.config/plex-stream-monitor/config.json")
-LEGACY_CONFIG_PATH = os.path.expanduser("~/.config/plex-auto-downloader/config.json")
+CONFIG_PATH = os.path.expanduser("~/.config/uziplex/config.json")
+LEGACY_CONFIG_PATHS = [
+    os.path.expanduser("~/.config/plex-stream-monitor/config.json"),
+    os.path.expanduser("~/.config/plex-auto-downloader/config.json"),
+]
 
 # Ensure D-Bus and GLib are available
 HAS_DBUS = False
@@ -36,8 +39,8 @@ if HAS_DBUS:
         def __init__(self, bus: dbus.Bus, object_path: str, menu_path: str):
             super().__init__(bus, object_path)
             self.menu_path = menu_path
-            self.icon_name = "plex-tray"
-            self.title = "Plex Stream Monitor: Active"
+            self.icon_name = "uziplex"
+            self.title = "UziPlex: Active"
             self.status = "Active"
 
         @dbus.service.method("org.freedesktop.DBus.Properties", in_signature="ss", out_signature="v")
@@ -45,7 +48,7 @@ if HAS_DBUS:
             if prop == "Category":
                 return "ApplicationStatus"
             elif prop == "Id":
-                return "plex-stream-monitor"
+                return "uziplex"
             elif prop == "Title":
                 return self.title
             elif prop == "Status":
@@ -64,7 +67,7 @@ if HAS_DBUS:
         def GetAll(self, interface: str):
             return {
                 "Category": "ApplicationStatus",
-                "Id": "plex-stream-monitor",
+                "Id": "uziplex",
                 "Title": self.title,
                 "Status": self.status,
                 "IconName": self.icon_name,
@@ -114,169 +117,174 @@ if HAS_DBUS:
     class DBusMenu(dbus.service.Object):
         """Implements com.canonical.dbusmenu D-Bus interface for top-panel dropdown."""
 
-        def __init__(self, bus: dbus.Bus, object_path: str, app: "PlexTrayApp"):
+        # Stable item IDs so optional items (Watching / Queued) never shift IDs
+        # or cause desktop shells to reuse a separator ID for an action button.
+        ID_HEADER = 1
+        ID_STATUS = 2
+        ID_WATCHING = 3
+        ID_QUEUED = 4
+        ID_CONFIG = 5
+        ID_SEPARATOR = 6
+        ID_OPEN_PLEX = 7
+        ID_VIEW_LOGS = 8
+        ID_EDIT_CONFIG = 9
+        ID_RESTART = 10
+        ID_STOP = 11
+
+        def __init__(self, bus: dbus.Bus, object_path: str, app: "UziPlexTrayApp"):
             super().__init__(bus, object_path)
             self.app = app
             self.revision = 1
-            self.callbacks: dict[int, Callable[[], None]] = {}
+            self.callbacks: dict[int, Callable[[], None]] = {
+                self.ID_OPEN_PLEX: self.app.open_plex,
+                self.ID_VIEW_LOGS: open_terminal_logs,
+                self.ID_EDIT_CONFIG: open_config_file,
+                self.ID_RESTART: self.app.restart_service,
+                self.ID_STOP: self.app.stop_service,
+            }
 
-        @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
-        def GetLayout(self, parent_id: int, recursion_depth: int, property_names: list):
-            items = []
-            self.callbacks.clear()
-            item_id = 1
+        def _make_item_props(self, label: str, enabled: bool) -> dbus.Dictionary:
+            return dbus.Dictionary({
+                "type": dbus.String("standard", variant_level=1),
+                "label": dbus.String(label, variant_level=1),
+                "enabled": dbus.Boolean(enabled, variant_level=1),
+                "visible": dbus.Boolean(True, variant_level=1),
+            }, signature="sv")
 
-            empty_children = dbus.Array([], signature="v")
-            empty_props = dbus.Dictionary({}, signature="sv")
+        def _make_separator_props(self) -> dbus.Dictionary:
+            return dbus.Dictionary({
+                "type": dbus.String("separator", variant_level=1),
+                "label": dbus.String("", variant_level=1),
+                "visible": dbus.Boolean(True, variant_level=1),
+            }, signature="sv")
+
+        def _build_menu_items(self) -> list[tuple[int, dbus.Dictionary]]:
+            items: list[tuple[int, dbus.Dictionary]] = []
 
             # 1. Header (Title)
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("🎬 Plex Stream Monitor", variant_level=1),
-                    "enabled": dbus.Boolean(False, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_HEADER,
+                self._make_item_props("🎬 UziPlex", enabled=False),
             ))
-            item_id += 1
 
             # 2. Status details
             is_watching, status_text, session_info, last_queued = self.app.get_activity_status()
             status_bullet = "🟢" if is_watching or self.app.is_online else "🔴"
 
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String(f"    {status_bullet} {status_text}", variant_level=1),
-                    "enabled": dbus.Boolean(False, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_STATUS,
+                self._make_item_props(f"    {status_bullet} {status_text}", enabled=False),
             ))
-            item_id += 1
 
-            # Active Playback Info
+            # Active Playback Info (optional, dedicated ID)
             if session_info:
                 show = session_info.get("show", "Unknown")
                 season = session_info.get("season", 1)
                 ep = session_info.get("ep", 1)
                 prog_pct = session_info.get("progress_pct", 0)
                 items.append((
-                    dbus.Int32(item_id),
-                    dbus.Dictionary({
-                        "label": dbus.String(f"    📺 Watching: {show} S{season:02d}E{ep:02d} ({prog_pct:.0f}%)", variant_level=1),
-                        "enabled": dbus.Boolean(False, variant_level=1),
-                    }, signature="sv"),
-                    empty_children
+                    self.ID_WATCHING,
+                    self._make_item_props(
+                        f"    📺 Watching: {show} S{season:02d}E{ep:02d} ({prog_pct:.0f}%)",
+                        enabled=False,
+                    ),
                 ))
-                item_id += 1
 
-            # Last Queued Episode
+            # Last Queued Episode (optional, dedicated ID)
             if last_queued:
                 items.append((
-                    dbus.Int32(item_id),
-                    dbus.Dictionary({
-                        "label": dbus.String(f"    📥 Queued: {last_queued}", variant_level=1),
-                        "enabled": dbus.Boolean(False, variant_level=1),
-                    }, signature="sv"),
-                    empty_children
+                    self.ID_QUEUED,
+                    self._make_item_props(f"    📥 Queued: {last_queued}", enabled=False),
                 ))
-                item_id += 1
 
             # Config Summary
             cfg_text = f"⚙️ Ahead: {self.app.ahead_count} eps | Threshold: {int(self.app.threshold * 100)}%"
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String(f"    {cfg_text}", variant_level=1),
-                    "enabled": dbus.Boolean(False, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_CONFIG,
+                self._make_item_props(f"    {cfg_text}", enabled=False),
             ))
-            item_id += 1
 
             # Separator
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({"type": dbus.String("separator", variant_level=1)}, signature="sv"),
-                empty_children
+                self.ID_SEPARATOR,
+                self._make_separator_props(),
             ))
-            item_id += 1
 
-            # 3. Actions: Open Plex in Browser
-            open_plex_id = item_id
-            self.callbacks[open_plex_id] = self.app.open_plex
+            # 3. Actions
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("🌐 Open Plex in Browser", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_OPEN_PLEX,
+                self._make_item_props("🌐 Open Plex in Browser", enabled=True),
             ))
-            item_id += 1
-
-            # View Live Logs
-            logs_id = item_id
-            self.callbacks[logs_id] = open_terminal_logs
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("📋 View Live Logs (Terminal)", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_VIEW_LOGS,
+                self._make_item_props("📋 View Live Logs (Terminal)", enabled=True),
             ))
-            item_id += 1
-
-            # Edit config action
-            cfg_id = item_id
-            self.callbacks[cfg_id] = open_config_file
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("⚙️ Edit Configuration", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_EDIT_CONFIG,
+                self._make_item_props("⚙️ Edit Configuration", enabled=True),
             ))
-            item_id += 1
-
-            # Restart service action
-            restart_id = item_id
-            self.callbacks[restart_id] = self.app.restart_service
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("🔄 Restart Service", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_RESTART,
+                self._make_item_props("🔄 Restart Service", enabled=True),
             ))
-            item_id += 1
-
-            # Stop service action
-            stop_id = item_id
-            self.callbacks[stop_id] = self.app.stop_service
             items.append((
-                dbus.Int32(item_id),
-                dbus.Dictionary({
-                    "label": dbus.String("⏹️ Stop Service", variant_level=1),
-                    "enabled": dbus.Boolean(True, variant_level=1),
-                }, signature="sv"),
-                empty_children
+                self.ID_STOP,
+                self._make_item_props("⏹️ Stop Service", enabled=True),
             ))
-            item_id += 1
 
-            root = (dbus.Int32(0), empty_props, dbus.Array(items, signature="(ia{sv}av)"))
+            return items
+
+        @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
+        def GetLayout(self, parent_id: int, recursion_depth: int, property_names: list):
+            empty_children = dbus.Array([], signature="v")
+            menu_items = self._build_menu_items()
+
+            if int(parent_id) != 0:
+                items_by_id = dict(menu_items)
+                props = items_by_id.get(int(parent_id), dbus.Dictionary({}, signature="sv"))
+                return (dbus.UInt32(self.revision), (dbus.Int32(parent_id), props, empty_children))
+
+            children = [
+                (dbus.Int32(item_id), props, empty_children)
+                for item_id, props in menu_items
+            ]
+            root_props = dbus.Dictionary({
+                "children-display": dbus.String("submenu", variant_level=1),
+            }, signature="sv")
+            root = (dbus.Int32(0), root_props, dbus.Array(children, signature="(ia{sv}av)"))
             return (dbus.UInt32(self.revision), root)
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="aias", out_signature="a(ia{sv})")
         def GetGroupProperties(self, ids: list, property_names: list):
-            return []
+            items_by_id = dict(self._build_menu_items())
+            wanted_props = set(str(p) for p in property_names) if property_names else None
+            result = []
+            for raw_id in ids:
+                item_id = int(raw_id)
+                props = items_by_id.get(item_id)
+                if props is None:
+                    continue
+                if wanted_props is not None:
+                    filtered = dbus.Dictionary(
+                        {k: v for k, v in props.items() if str(k) in wanted_props},
+                        signature="sv",
+                    )
+                else:
+                    filtered = props
+                result.append((dbus.Int32(item_id), filtered))
+            return dbus.Array(result, signature="(ia{sv})")
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="is", out_signature="v")
         def GetProperty(self, id: int, name: str):
-            return ""
+            items_by_id = dict(self._build_menu_items())
+            props = items_by_id.get(int(id))
+            if props and str(name) in props:
+                return props[str(name)]
+            return dbus.String("")
+
+        @dbus.service.method("com.canonical.dbusmenu", in_signature="i", out_signature="b")
+        def AboutToShow(self, id: int):
+            return dbus.Boolean(False)
 
         @dbus.service.method("com.canonical.dbusmenu", in_signature="isvu", out_signature="")
         def Event(self, id: int, event_id: str, data: str, timestamp: int):
@@ -294,8 +302,8 @@ if HAS_DBUS:
             self.LayoutUpdated(self.revision, 0)
 
 
-    class PlexTrayApp:
-        """Controller for the Plex Stream Monitor system tray indicator."""
+    class UziPlexTrayApp:
+        """Controller for the UziPlex system tray indicator."""
 
         def __init__(self, bridge=None):
             self.bridge = bridge
@@ -314,6 +322,7 @@ if HAS_DBUS:
             self.is_online = True
             self.ahead_count = getattr(bridge, "ahead_count", 2) if bridge else 2
             self.threshold = getattr(bridge, "threshold", 0.90) if bridge else 0.90
+            self._last_menu_state = None
 
             self.register_tray()
             self.refresh_state()
@@ -326,7 +335,7 @@ if HAS_DBUS:
                 try:
                     watcher = self.bus.get_object(watcher_name, "/StatusNotifierWatcher")
                     watcher.RegisterStatusNotifierItem("/StatusNotifierItem", dbus_interface=watcher_name)
-                    logger.info("Registered Plex Stream Monitor tray with %s", watcher_name)
+                    logger.info("Registered UziPlex tray with %s", watcher_name)
                     return
                 except Exception:
                     pass
@@ -350,19 +359,41 @@ if HAS_DBUS:
             return False, "Monitoring (Idle)", None, last_queued
 
         def refresh_state(self):
-            is_watching, desc, session_info, _ = self.get_activity_status()
+            is_watching, desc, session_info, last_queued = self.get_activity_status()
             if is_watching and session_info:
-                icon = "plex-tray-active"
+                icon = "uziplex-active"
                 show = session_info.get("show", "Show")
                 season = session_info.get("season", 1)
                 ep = session_info.get("ep", 1)
-                title = f"Plex: {show} S{season:02d}E{ep:02d}"
+                title = f"UziPlex: {show} S{season:02d}E{ep:02d}"
             else:
-                icon = "plex-tray"
-                title = "Plex Stream Monitor: Active"
+                icon = "uziplex"
+                title = "UziPlex: Active"
 
             self.sni.update_icon(icon, title)
-            self.menu.notify_update()
+
+            session_key = (
+                (
+                    session_info.get("show", "Unknown"),
+                    session_info.get("season", 1),
+                    session_info.get("ep", 1),
+                    f"{session_info.get('progress_pct', 0):.0f}",
+                )
+                if session_info
+                else None
+            )
+            menu_state = (
+                is_watching,
+                desc,
+                session_key,
+                last_queued,
+                self.is_online,
+                self.ahead_count,
+                self.threshold,
+            )
+            if menu_state != self._last_menu_state:
+                self._last_menu_state = menu_state
+                self.menu.notify_update()
 
         def periodic_check(self):
             self.refresh_state()
@@ -373,12 +404,12 @@ if HAS_DBUS:
             open_plex_browser(self.bridge)
 
         def restart_service(self):
-            logger.info("Tray clicked: Restarting plex-stream-monitor.service")
-            subprocess.Popen(["systemctl", "--user", "restart", "plex-stream-monitor.service"])
+            logger.info("Tray clicked: Restarting uziplex.service")
+            subprocess.Popen(["systemctl", "--user", "restart", "uziplex.service"])
 
         def stop_service(self):
-            logger.info("Tray clicked: Stopping plex-stream-monitor.service")
-            subprocess.Popen(["systemctl", "--user", "stop", "plex-stream-monitor.service"])
+            logger.info("Tray clicked: Stopping uziplex.service")
+            subprocess.Popen(["systemctl", "--user", "stop", "uziplex.service"])
 
         def run(self):
             loop = GLib.MainLoop()
@@ -392,7 +423,7 @@ def get_plex_web_url(bridge=None) -> str:
         base_url = bridge.plex_url
 
     if not base_url:
-        for path in [CONFIG_PATH, LEGACY_CONFIG_PATH]:
+        for path in [CONFIG_PATH, *LEGACY_CONFIG_PATHS]:
             if os.path.exists(path):
                 try:
                     with open(path, "r") as f:
@@ -430,7 +461,7 @@ def open_plex_browser(bridge=None):
 
 def open_terminal_logs():
     """Launch terminal emulator following journalctl logs."""
-    cmd = ["journalctl", "--user", "-u", "plex-stream-monitor.service", "-f"]
+    cmd = ["journalctl", "--user", "-u", "uziplex.service", "-f"]
     for term in ["ptyxis", "gnome-terminal", "xterm"]:
         if subprocess.run(["which", term], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
             if term == "ptyxis":
@@ -445,14 +476,14 @@ def open_terminal_logs():
 
 def open_config_file():
     """Open config.json in default editor."""
-    if os.path.exists(CONFIG_PATH):
-        subprocess.Popen(["xdg-open", CONFIG_PATH])
-    elif os.path.exists(LEGACY_CONFIG_PATH):
-        subprocess.Popen(["xdg-open", LEGACY_CONFIG_PATH])
+    for path in [CONFIG_PATH, *LEGACY_CONFIG_PATHS]:
+        if os.path.exists(path):
+            subprocess.Popen(["xdg-open", path])
+            return
 
 
-def start_tray_in_background(bridge=None) -> Optional["PlexTrayApp"]:
-    """Initialize and start the Plex system tray icon in a dedicated background thread."""
+def start_tray_in_background(bridge=None) -> Optional["UziPlexTrayApp"]:
+    """Initialize and start the UziPlex system tray icon in a dedicated background thread."""
     if not HAS_DBUS:
         logger.info("System tray disabled (D-Bus/GLib not available).")
         return None
@@ -463,18 +494,18 @@ def start_tray_in_background(bridge=None) -> Optional["PlexTrayApp"]:
         return None
 
     try:
-        app = PlexTrayApp(bridge=bridge)
-        thread = threading.Thread(target=app.run, name="PlexTrayIndicator", daemon=True)
+        app = UziPlexTrayApp(bridge=bridge)
+        thread = threading.Thread(target=app.run, name="UziPlexTrayIndicator", daemon=True)
         thread.start()
-        logger.info("Plex Stream Monitor tray indicator started in background thread.")
+        logger.info("UziPlex tray indicator started in background thread.")
         return app
     except Exception as e:
-        logger.warning("Could not initialize Plex system tray indicator: %s", e)
+        logger.warning("Could not initialize UziPlex system tray indicator: %s", e)
         return None
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    print("Starting standalone Plex Stream Monitor tray indicator...")
-    tray = PlexTrayApp()
+    print("Starting standalone UziPlex tray indicator...")
+    tray = UziPlexTrayApp()
     tray.run()

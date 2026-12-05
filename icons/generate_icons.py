@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Generate tray icons for Plex Stream Monitor."""
+"""Generate tray icons for UziPlex."""
 
 import os
 from pathlib import Path
 import cairo
 
 ICONS_DIR = Path(__file__).resolve().parent
-_icon = Path(os.path.expanduser("~/.config/plex-stream-monitor/plex-icon.png"))
-if not _icon.exists():
-    _icon = Path(os.path.expanduser("~/.config/plex-auto-downloader/plex-icon.png"))
-PLEX_ICON = _icon
+PLEX_ICON = Path(os.path.expanduser("~/.config/uziplex/plex-icon.png"))
+for _candidate in [
+    Path(os.path.expanduser("~/.config/uziplex/plex-icon.png")),
+    Path(os.path.expanduser("~/.config/plex-stream-monitor/plex-icon.png")),
+    Path(os.path.expanduser("~/.config/plex-auto-downloader/plex-icon.png")),
+]:
+    if _candidate.exists():
+        PLEX_ICON = _candidate
+        break
 
 
 def make_icons():
@@ -52,10 +57,10 @@ def make_icons():
         surf.write_to_png(str(out_path))
         print(f"Generated {out_path.name}")
 
-    make_icon(ICONS_DIR / "plex-tray.png")
-    make_icon(ICONS_DIR / "plex-tray-active.png", badge_color=(0.2, 0.85, 0.3, 1.0))
-    make_icon(ICONS_DIR / "plex-tray-downloading.png", badge_color=(0.2, 0.6, 1.0, 1.0))
-    make_icon(ICONS_DIR / "plex-tray-error.png", badge_color=(0.9, 0.25, 0.2, 1.0))
+    make_icon(ICONS_DIR / "uziplex.png")
+    make_icon(ICONS_DIR / "uziplex-active.png", badge_color=(0.2, 0.85, 0.3, 1.0))
+    make_icon(ICONS_DIR / "uziplex-downloading.png", badge_color=(0.2, 0.6, 1.0, 1.0))
+    make_icon(ICONS_DIR / "uziplex-error.png", badge_color=(0.9, 0.25, 0.2, 1.0))
 
     # Symbolic: generate clean chevron shape in Plex amber/gold
     from PIL import Image
@@ -71,8 +76,8 @@ def make_icons():
 
     # Scale chevron to 24x24
     sym_small = sym_img.resize((24, 24), Image.Resampling.LANCZOS)
-    sym_small.save(str(ICONS_DIR / "plex-tray-symbolic.png"))
-    print("Generated plex-tray-symbolic.png")
+    sym_small.save(str(ICONS_DIR / "uziplex-symbolic.png"))
+    print("Generated uziplex-symbolic.png")
 
 
 if __name__ == "__main__":

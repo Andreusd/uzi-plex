@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plex Stream Monitor (Next-Episode Queue Advancer) Daemon.
+"""UziPlex — Plex Stream Monitor & Next-Episode Queue Advancer Daemon.
 
 Monitors Plex Media Server playback in real time (via WebSocket and session polling).
 When an episode reaches >=90% completion on ANY device (TV, phone, etc.),
@@ -19,25 +19,28 @@ import urllib.request
 import subprocess
 import websockets
 
-CONFIG_PATH = os.path.expanduser("~/.config/plex-stream-monitor/config.json")
-LEGACY_CONFIG_PATH = os.path.expanduser("~/.config/plex-auto-downloader/config.json")
+CONFIG_PATH = os.path.expanduser("~/.config/uziplex/config.json")
+LEGACY_CONFIG_PATHS = [
+    os.path.expanduser("~/.config/plex-stream-monitor/config.json"),
+    os.path.expanduser("~/.config/plex-auto-downloader/config.json"),
+]
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
-logger = logging.getLogger("plex_stream_monitor")
+logger = logging.getLogger("uziplex")
 
 
 def load_config():
-    path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else LEGACY_CONFIG_PATH
-    if os.path.exists(path):
-        try:
-            with open(path, "r") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error("Failed to read config file: %s", e)
+    for path in [CONFIG_PATH, *LEGACY_CONFIG_PATHS]:
+        if os.path.exists(path):
+            try:
+                with open(path, "r") as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.error("Failed to read config file %s: %s", path, e)
     return {
         "plex_url": "http://127.0.0.1:32400",
         "plex_token": "",
@@ -75,14 +78,18 @@ class PlexQBittorrentBridge:
         """Send notifications via desktop notify-send and optionally Telegram."""
         # 1. Desktop Notification
         if self.config.get("notify_desktop", True):
-            icon_path = os.path.expanduser("~/.config/plex-stream-monitor/plex-icon.png")
-            if not os.path.exists(icon_path):
-                icon_path = os.path.expanduser("~/.config/plex-auto-downloader/plex-icon.png")
-            if not os.path.exists(icon_path):
-                icon_path = "qbittorrent"
+            icon_path = "qbittorrent"
+            for candidate in [
+                os.path.expanduser("~/.config/uziplex/plex-icon.png"),
+                os.path.expanduser("~/.config/plex-stream-monitor/plex-icon.png"),
+                os.path.expanduser("~/.config/plex-auto-downloader/plex-icon.png"),
+            ]:
+                if os.path.exists(candidate):
+                    icon_path = candidate
+                    break
             try:
                 subprocess.run(
-                    ["notify-send", "-a", "Plex Stream Monitor", "-i", icon_path, title, message],
+                    ["notify-send", "-a", "UziPlex", "-i", icon_path, title, message],
                     check=False,
                     capture_output=True,
                     timeout=5,
@@ -284,7 +291,7 @@ class PlexQBittorrentBridge:
             self.last_queued = f"{show_title} S{season_num:02d} ({len(targets_to_queue)} eps)"
             ep_bullets = "\n".join(f"• {name}" for name in ep_names)
             notif_msg = f"📥 Baixando os próximos episódios:\n{ep_bullets}"
-            self.send_notification(f"Plex: {show_title}", notif_msg)
+            self.send_notification(f"UziPlex: {show_title}", notif_msg)
 
         except Exception as e:
             logger.error("Error setting priority in qBittorrent: %s", e)
@@ -398,7 +405,7 @@ async def websocket_loop(bridge: PlexQBittorrentBridge):
 async def main():
     config = load_config()
     bridge = PlexQBittorrentBridge(config)
-    logger.info("Starting Plex Stream Monitor service (ahead_count=%d)...", bridge.ahead_count)
+    logger.info("Starting UziPlex service (ahead_count=%d)...", bridge.ahead_count)
 
     # Initialize native Linux desktop system tray icon if enabled
     if config.get("enable_tray", True):
