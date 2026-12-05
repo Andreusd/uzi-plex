@@ -164,7 +164,7 @@ if HAS_DBUS:
             # 1. Header (Title)
             items.append((
                 self.ID_HEADER,
-                self._make_item_props("🎬 UziPlex", enabled=False),
+                self._make_item_props("🎬 UziPlex - Plex Monitoring", enabled=False),
             ))
 
             # 2. Status details
